@@ -822,6 +822,36 @@ setInterval(async () => {
 /* ============================================================
 SOCKET
 ============================================================ */
+/* ============================================================
+🎄 CALENDRIER DE L'AVENT : sync minuit pour les joueurs en ligne
+============================================================ */
+setInterval(() => {
+  const seasonNow = getCurrentSeason();
+  if (seasonNow.id !== "s1" && seasonNow.id !== "s3") return;
+  if (!isSeasonPassLive()) return;
+  const seasonStart = new Date(seasonNow.start + "T00:00:00Z");
+  for (const sid in activePlayers) {
+    const p = activePlayers[sid];
+    if (!p || !p.dbId) continue;
+    let today;
+    try { today = new Date().toLocaleDateString('sv-SE', { timeZone: p.timezone || 'Europe/Paris' }); }
+    catch (e) { today = new Date().toLocaleDateString('sv-SE'); }
+    p.seasonProgress = p.seasonProgress || {};
+    const prog = p.seasonProgress[seasonNow.id] || { unlocked_tier: 0, last_login_date: null };
+    if (prog.last_login_date === today) continue; // déjà à jour aujourd'hui
+    const daysSinceStart = Math.floor((new Date(today + "T00:00:00Z") - seasonStart) / (1000 * 60 * 60 * 24));
+    const target = Math.min(30, (prog.unlocked_tier || 0) + 1 + Math.min(29, Math.max(0, daysSinceStart)));
+    if (target > (prog.unlocked_tier || 0)) {
+      prog.unlocked_tier = target;
+      prog.last_login_date = today;
+      p.seasonProgress[seasonNow.id] = prog;
+      p.unlockedTier = target;
+      supabase.from('players').update({ season_progress: p.seasonProgress }).eq('id', p.dbId).catch(() => {});
+      io.to(sid).emit('player_registered', p); // 🎁 le joueur voit le palier s'ouvrir en direct
+    }
+  }
+}, 60000); // vérifie chaque minute (ne fait rien sauf au changement de jour)
+
 io.on('connection', (socket) => {
 const cv = socket.handshake.query.v || "0.0.0";
 const isAdminConn = socket.handshake.auth && socket.handshake.auth.isAdmin;
@@ -957,9 +987,10 @@ const progress = playerData.season_progress[seasonNow.id] || { unlocked_tier: 0,
 if (isSeasonPassLive()) {
   if (progress.last_login_date !== today || playerData.timezone !== playerTz) {
     if (progress.last_login_date !== today) {
-      // 🎁 S1 UNIQUEMENT : rattrapage automatique pour les retardataires
-      let bonusTiers = 0;
-      if (seasonNow.id === "s1") {
+        // 🎄 CALENDRIER DE L'AVENT (S1 + S3) : chaque palier correspond à un jour.
+        // Un joueur qui se connecte en retard reçoit tous les paliers des jours passés.
+        let bonusTiers = 0;
+        if (seasonNow.id === "s1" || seasonNow.id === "s3") {
         const seasonStartDate = new Date(seasonNow.start + "T00:00:00Z");
         const todayDate = new Date(today + "T00:00:00Z");
         const daysSinceStart = Math.floor((todayDate - seasonStartDate) / (1000 * 60 * 60 * 24));
